@@ -4,6 +4,44 @@ This guide provides a comprehensive, step-by-step walkthrough to deploy and conf
 
 ---
 
+## Table of Contents
+- [Prerequisite: Account Activation](#prerequisite-account-activation)
+- [Step 1: Create the Virtual Cloud Network (VCN Wizard)](#step-1-create-the-virtual-cloud-network-vcn-wizard)
+- [Step 2: Create and Launch the Ubuntu VM (Compute Instance)](#step-2-create-and-launch-the-ubuntu-vm-compute-instance)
+- [Step 3: Open OCI Network Security Ports (Security List)](#step-3-open-oci-network-security-ports-security-list)
+- [Step 4: Connect via SSH](#step-4-connect-via-ssh)
+- [Step 5: Install and Configure coTURN on the VM](#step-5-install-and-configure-coturn-on-the-vm)
+- [Step 6: Configure OS-level Firewall (VPS)](#step-6-configure-os-level-firewall-vps)
+- [Step 7: Start and Monitor coTURN](#step-7-start-and-monitor-coturn)
+- [Step 8: WebRTC Client Configuration (Standard JS API)](#step-8-webrtc-client-configuration-standard-js-api)
+- [Verification: Test Your TURN Server](#verification-test-your-turn-server)
+- [Troubleshooting](#troubleshooting)
+- [License](#license)
+
+---
+
+## Architecture Flow
+
+Below is a visual representation of how the TURN server acts as an encrypted media relay when direct peer-to-peer (P2P) host connection is blocked by Carrier-Grade NAT (CGNAT) on cellular networks.
+
+```mermaid
+flowchart TD
+    subgraph Direct_P2P [Attempt 1: Direct Host-to-Host]
+        Client_A_Local[Client A] -.->|Direct P2P Blocked by CGNAT| Client_B_Local[Client B]
+    end
+
+    Direct_P2P ~~~ Fallback_Relay
+
+    subgraph Fallback_Relay [Attempt 2: Fallback coTURN Relay]
+        Client_A[Client A] <==>|Encrypted SRTP Stream| TURN[coTURN Server on Oracle VPS]
+        TURN <==>|Encrypted SRTP Stream| Client_B[Client B]
+    end
+
+    style TURN fill:#3b82f6,stroke:#1d4ed8,stroke-width:2px,color:#fff
+```
+
+---
+
 ## Prerequisite: Account Activation
 1. **Oracle Cloud Sign-up**: Register for a free-tier Oracle Cloud account.
 2. **Wait for Activation Banner**: Immediately after registration, a green banner appears at the top of the home page: *“Your account is currently setting up...”*
@@ -113,6 +151,11 @@ listening-ip=<YOUR_SERVER_PRIVATE_IP>
 external-ip=<YOUR_SERVER_PUBLIC_IP>/<YOUR_SERVER_PRIVATE_IP>
 min-port=49152
 max-port=65535
+no-syslog
+no-stdout-log
+log-file=/dev/null
+no-cli
+stale-nonce
 fingerprint
 lt-cred-mech
 user=<YOUR_TURN_USERNAME>:<YOUR_TURN_PASSWORD>
@@ -178,3 +221,46 @@ const peerConnection = new RTCPeerConnection({
 });
 ```
 *Replace placeholders with your server's details. For Flutter/Dart, map these exact JSON key-value pairs into your `iceConfiguration` map.*
+
+---
+
+## Verification: Test Your TURN Server
+You can verify that your TURN server is functioning correctly and successfully generating media relays without writing any code:
+
+1. Open the [Official WebRTC Trickle ICE Test Tool](https://webrtc.github.io/samples/src/content/peerconnection/trickle-ice/).
+2. Under **ICE servers**, fill out the credentials:
+   - **STUN or TURN URI**: `turn:<YOUR_SERVER_PUBLIC_IP>:3478?transport=udp`
+   - **TURN username**: `<YOUR_TURN_USERNAME>`
+   - **TURN password**: `<YOUR_TURN_PASSWORD>`
+3. Click **Add Server**.
+4. Click the **Gather candidates** button at the bottom.
+5. In the generated table, look at the **Type** column:
+   - If you see a row with **`relay`** in the Type column and your server's Public IP in the address column, **your TURN server is 100% working and ready!**
+   - If you only see `host` or `srflx` candidates, the connection to the TURN server failed (check ports and credentials).
+
+---
+
+## Troubleshooting
+
+### Issue 1: Connection timed out
+* **Symptoms**: The ICE test tool halts or the VPS fails to respond during SSH/TURN requests.
+* **Resolution**:
+  1. Go to OCI console -> VCN -> Default Security List and verify that rules 1, 2, and 3 are present with the exact port ranges.
+  2. Verify that OS-level firewall rules have been flushed on the VPS (`sudo iptables -F` followed by `sudo netfilter-persistent save`).
+
+### Issue 2: TURN authentication failed
+* **Symptoms**: Live logs show `Unauthorized` messages or the ICE tool fails to gather `relay` candidates.
+* **Resolution**:
+  1. Verify the `user` string inside `/etc/turnserver.conf`. It must follow the exact syntax: `user=username:password`.
+  2. Make sure to restart the service to apply credentials: `sudo systemctl restart coturn`.
+
+### Issue 3: No `relay` candidates are generated
+* **Symptoms**: The test runs successfully but does not output any `relay` types in the table.
+* **Resolution**:
+  1. Ensure the `external-ip` parameter in `/etc/turnserver.conf` maps the public IP to the private IP: `external-ip=<PUBLIC_IP>/<PRIVATE_IP>`.
+  2. Ensure the UDP port range `49152-65535` is open in both OCI Security Lists and Ubuntu local firewall configurations.
+
+---
+
+## License
+This project is licensed under the [MIT License](https://opensource.org/licenses/MIT). Feel free to use, modify, and share.
